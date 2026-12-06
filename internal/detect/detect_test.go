@@ -138,7 +138,7 @@ func TestCheckViteDevServer(t *testing.T) {
 }
 
 func TestPHPRequirement(t *testing.T) {
-	for v, want := range map[string]string{"8.83.1": "8.1", "^10.0": "8.3", "v5.5.40": "7.4", "13.38.0": "", "": ""} {
+	for v, want := range map[string]string{"8.83.1": "8.1", "^10.0": "8.3", "v5.5.40": "7.4", "13.38.0": "8.5", "^12.0": "8.5", "14.0.0": "", "": ""} {
 		if got := MaxPHPForLaravel(v); got != want {
 			t.Errorf("MaxPHPForLaravel(%q) = %q, want %q", v, got, want)
 		}
