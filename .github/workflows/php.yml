@@ -49,6 +49,9 @@ on:
 
 env:
   SPC_VERSION: "2.8.5"
+  # The newest minor SPC_VERSION can build (8.6 needs static-php-cli 3, whose
+  # commands changed): newer ones are reported and skipped, not failed daily.
+  SPC_MAX_MINOR: "8.5"
   RELEASE_TAG: php
   MINORS: "8.1" # besides php.net's supported minors (still published after their end of life)
 
@@ -82,6 +85,12 @@ jobs:
           active=$(curl -fsSL https://www.php.net/releases/active.php | jq -r '[.[] | keys[]] | .[]')
           [ -n "$active" ] || { echo "could not read php.net's supported versions"; exit 1; }
           minors=$(printf '%s\n' $MINORS $active | awk -F. '$1 > 8 || ($1 == 8 && $2 >= 1)' | sort -uV)
+          for minor in $minors; do
+            if [ "$(printf '%s\n' "$minor" "$SPC_MAX_MINOR" | sort -V | tail -1)" != "$SPC_MAX_MINOR" ]; then
+              echo "::warning::PHP $minor is out but static-php-cli $SPC_VERSION builds up to $SPC_MAX_MINOR: update SPC_VERSION and SPC_MAX_MINOR"
+              minors=$(printf '%s\n' $minors | grep -vx "$minor")
+            fi
+          done
           echo "minors: $(echo $minors)"
           include='[]'
           for minor in $minors; do
