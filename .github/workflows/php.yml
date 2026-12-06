@@ -1,8 +1,10 @@
 # Builds Laranest's static PHP (cli + fpm) with static-php-cli and publishes
 # them to the "php" release, which `laranest` downloads from (no root needed).
 #
-# glibc builds (spc-gnu-docker, CentOS 7 / glibc 2.17): they run on any modern
-# distro and, unlike musl ones, can load extra extensions with dl()/php.ini.
+# glibc builds (static-php-cli 3's SPC_TARGET=native-native-gnu.2.17, with
+# zig): they need only glibc 2.17, so they run on any modern distro (the
+# smoke test checks it) and, unlike musl ones, can load extra extensions with
+# dl()/php.ini.
 #
 # Windows uses the official windows.php.net builds instead; the only thing
 # published here for it is vcruntime-x64.zip: the Visual C++ runtime DLLs
@@ -48,10 +50,10 @@ on:
     - cron: "0 6 * * *" # daily: only builds when php.net has a new patch or minor
 
 env:
-  SPC_VERSION: "2.8.5"
-  # The newest minor SPC_VERSION can build (8.6 needs static-php-cli 3, whose
-  # commands changed): newer ones are reported and skipped, not failed daily.
-  SPC_MAX_MINOR: "8.5"
+  SPC_VERSION: "3.0.0"
+  # The newest minor SPC_VERSION can build: newer ones are reported and
+  # skipped (until SPC_VERSION is updated), not failed daily.
+  SPC_MAX_MINOR: "8.6"
   RELEASE_TAG: php
   MINORS: "8.1" # besides php.net's supported minors (still published after their end of life)
 
@@ -153,12 +155,12 @@ jobs:
         with:
           sparse-checkout: php
 
-      - name: Checkout static-php-cli ${{ env.SPC_VERSION }}
-        uses: actions/checkout@v4
-        with:
-          repository: crazywhalecc/static-php-cli
-          ref: ${{ env.SPC_VERSION }}
-          path: spc
+      - name: static-php-cli ${{ env.SPC_VERSION }}
+        run: |
+          mkdir -p spc
+          curl -fsSL --retry 3 -o spc/spc "https://dl.static-php.dev/v3/spc-bin/$SPC_VERSION/spc-linux-${{ matrix.arch }}"
+          chmod +x spc/spc
+          spc/spc --version
 
       - name: Cache sources
         uses: actions/cache@v4
@@ -166,21 +168,18 @@ jobs:
           path: spc/downloads
           key: spc-${{ env.SPC_VERSION }}-${{ matrix.arch }}-php${{ matrix.php }}-${{ hashFiles('php/extensions.txt') }}
 
-      - name: Download sources
-        working-directory: spc
-        run: |
-          # Xdebug's latest stable from PECL (left alone, it would pick a pre-release).
-          xdebug=$(curl -fsSL https://pecl.php.net/rest/r/xdebug/stable.txt)
-          ./bin/spc-gnu-docker download \
-            --with-php=${{ matrix.php }} \
-            --for-extensions="$(cat ../php/extensions.txt),xdebug" \
-            --custom-url "xdebug:https://pecl.php.net/get/xdebug-$xdebug.tgz" \
-            --prefer-pre-built \
-            --ignore-cache-sources=php-src
-
+      # Downloads what it needs (PHP's latest patch, the libraries, Xdebug's
+      # latest stable through PIE) and builds cli + fpm with Xdebug as a
+      # shared extension, against glibc 2.17.
       - name: Build
         working-directory: spc
-        run: ./bin/spc-gnu-docker build "$(cat ../php/extensions.txt)" --build-shared=xdebug --build-cli --build-fpm
+        env:
+          SPC_TARGET: native-native-gnu.2.17
+          SPC_ENABLE_LOG_FILE: "true" # in spc/log, uploaded if the build fails
+        run: |
+          ./spc doctor --auto-fix
+          ./spc build:php "$(cat ../php/extensions.txt)" --build-shared=xdebug --build-cli --build-fpm \
+            --dl-with-php=${{ matrix.php }} --dl-prefer-binary --dl-retry=3 --dl-ignore-cache-sources=php-src
 
       - name: Smoke test
         run: |
@@ -194,6 +193,10 @@ jobs:
           [ -n "$xdebug" ] || { echo "xdebug.so was not built"; exit 1; }
           $bin/php -d zend_extension="$PWD/$xdebug" -v | grep -i "with Xdebug v3\.[0-9]*\.[0-9]*,"
           $bin/php-fpm -d zend_extension="$PWD/$xdebug" -m | grep -ix xdebug
+          # Runs on any distro with glibc 2.17+ (what the builds have always required).
+          newest=$(objdump -T $bin/php $bin/php-fpm "$xdebug" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "newest glibc symbol: $newest"
+          [ "$(printf '%s\n' "$newest" 2.17 | sort -V | tail -1)" = 2.17 ] || { echo "needs glibc $newest, more than 2.17"; exit 1; }
 
       - name: Package
         id: pkg
