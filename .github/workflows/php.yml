@@ -1,8 +1,9 @@
 # Builds Laranest's static PHP (cli + fpm) with static-php-cli and publishes
 # them to the "php" release, which `laranest` downloads from (no root needed).
 #
-# glibc builds (static-php-cli 3's SPC_TARGET=native-native-gnu.2.17, with
-# zig): they need only glibc 2.17, so they run on any modern distro (the
+# glibc builds (static-php-cli 3's SPC_TARGET=<arch>-linux-gnu.2.17, with
+# zig, for the architecture's baseline CPU: "native" would tune them to the
+# runner's CPU and crash elsewhere): they need only glibc 2.17, so they run on any modern distro (the
 # smoke test checks it) and, unlike musl ones, can load extra extensions with
 # dl()/php.ini.
 #
@@ -53,7 +54,9 @@ env:
   SPC_VERSION: "3.0.0"
   # The newest minor SPC_VERSION can build: newer ones are reported and
   # skipped (until SPC_VERSION is updated), not failed daily.
-  SPC_MAX_MINOR: "8.6"
+  # 8.6 waits for its extensions: no Xdebug, APCu, igbinary or redis release
+  # supports it yet (Dec 2026). Raise it to "8.6" once they do.
+  SPC_MAX_MINOR: "8.5"
   RELEASE_TAG: php
   MINORS: "8.1" # besides php.net's supported minors (still published after their end of life)
 
@@ -174,7 +177,9 @@ jobs:
       - name: Build
         working-directory: spc
         env:
-          SPC_TARGET: native-native-gnu.2.17
+          # The architecture's baseline CPU, never "native": that would use the
+          # runner's newer instructions (AVX-512…) and crash on other CPUs.
+          SPC_TARGET: ${{ matrix.arch }}-linux-gnu.2.17
           SPC_ENABLE_LOG_FILE: "true" # in spc/log, uploaded if the build fails
           # static-php-cli resolves every source through GitHub's API: without
           # a token, a dozen builds at once hit the anonymous rate limit.
@@ -216,6 +221,13 @@ jobs:
           newest=$(objdump -T $bin/php $bin/php-fpm "$xdebug" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/GLIBC_//' | sort -uV | tail -1)
           echo "newest glibc symbol: $newest"
           [ "$(printf '%s\n' "$newest" 2.17 | sort -V | tail -1)" = 2.17 ] || { echo "needs glibc $newest, more than 2.17"; exit 1; }
+          # Runs on old CPUs too, not only on the runner's: emulate one that
+          # predates AVX (x86_64) or any extension beyond ARMv8.0 (aarch64).
+          sudo apt-get install -y -qq qemu-user > /dev/null
+          if [ "${{ matrix.arch }}" = x86_64 ]; then cpu="qemu-x86_64 -cpu Westmere"; else cpu="qemu-aarch64 -cpu cortex-a53"; fi
+          $cpu $bin/php -r 'echo "runs on an old CPU: PHP ", PHP_VERSION, "\n";'
+          $cpu $bin/php-fpm -v
+          $cpu $bin/php -d zend_extension="$PWD/$xdebug" -m | grep -ix xdebug
 
       - name: Package
         id: pkg
