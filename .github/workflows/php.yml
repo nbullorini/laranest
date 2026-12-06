@@ -176,10 +176,29 @@ jobs:
         env:
           SPC_TARGET: native-native-gnu.2.17
           SPC_ENABLE_LOG_FILE: "true" # in spc/log, uploaded if the build fails
+          # static-php-cli resolves every source through GitHub's API: without
+          # a token, a dozen builds at once hit the anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          exts=$(cat ../php/extensions.txt)
+          dl=()
+          case "${{ matrix.php }}" in
+            8.1)
+              # PHP 8.1 (end of life) doesn't compile against OpenSSL 4, which
+              # static-php-cli 3 uses: keep it on the 3.5 LTS, as it always was.
+              ssl=$(gh release list -R openssl/openssl --limit 50 --json tagName -q '.[].tagName' | grep -E '^openssl-3\.5\.[0-9]+$' | sort -V | tail -1)
+              echo "PHP 8.1 with $ssl"
+              dl+=(--dl-custom-url "openssl:https://github.com/openssl/openssl/releases/download/$ssl/$ssl.tar.gz") ;;
+            8.6)
+              # No APCu release supports PHP 8.6 yet (5.1.28 doesn't compile;
+              # the fix is only on its master): add it back once one does.
+              exts=$(tr ',' '\n' <<<"$exts" | grep -vx apcu | paste -sd,)
+              echo "PHP 8.6 without apcu" ;;
+          esac
           ./spc doctor --auto-fix
-          ./spc build:php "$(cat ../php/extensions.txt)" --build-shared=xdebug --build-cli --build-fpm \
-            --dl-with-php=${{ matrix.php }} --dl-prefer-binary --dl-retry=3 --dl-ignore-cache-sources=php-src
+          ./spc build:php "$exts" --build-shared=xdebug --build-cli --build-fpm \
+            --dl-with-php=${{ matrix.php }} --dl-prefer-binary --dl-retry=3 --dl-ignore-cache-sources=php-src "${dl[@]}"
 
       - name: Smoke test
         run: |
