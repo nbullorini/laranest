@@ -251,7 +251,9 @@ type lockedPackage struct {
 }
 
 // laravelMaxPHP is the newest PHP each Laravel major supports (laravel.com/docs/releases).
-var laravelMaxPHP = map[int]string{5: "7.4", 6: "8.0", 7: "8.0", 8: "8.1", 9: "8.2", 10: "8.3", 11: "8.4"}
+// Keep it current: a newer PHP minor (8.6) is otherwise picked for Laravel
+// versions that don't support it yet. Unknown majors are unbounded.
+var laravelMaxPHP = map[int]string{5: "7.4", 6: "8.0", 7: "8.0", 8: "8.1", 9: "8.2", 10: "8.3", 11: "8.4", 12: "8.5", 13: "8.5"}
 
 // MaxPHPForLaravel maps "8.83.1" or "^10.0" to the newest PHP that Laravel
 // supports ("" when unknown or unbounded).
