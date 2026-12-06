@@ -10,7 +10,9 @@
 # to php.exe (app-local, as Microsoft allows for its redistributable files).
 #
 # Incremental: only the minors whose latest patch on php.net differs from the
-# published one are rebuilt and merged into the existing manifest. Changing
+# published one are rebuilt and merged into the existing manifest. The minors
+# are php.net's supported ones (so a new one, like 8.6, is built as soon as it
+# is released) plus the ones in MINORS, kept after their end of life. Changing
 # php/extensions.txt (its hash is stored in the manifest), or running it by
 # hand with "force", rebuilds everything.
 #
@@ -43,12 +45,12 @@ on:
       - php/extensions.txt
       - .github/workflows/php.yml
   schedule:
-    - cron: "0 6 * * 1" # weekly
+    - cron: "0 6 * * *" # daily: only builds when php.net has a new patch or minor
 
 env:
   SPC_VERSION: "2.8.5"
   RELEASE_TAG: php
-  MINORS: "8.1 8.2 8.3 8.4 8.5"
+  MINORS: "8.1" # besides php.net's supported minors (still published after their end of life)
 
 permissions:
   contents: write
@@ -77,8 +79,12 @@ jobs:
             echo "extension list changed: rebuilding everything"
             FORCE=true
           fi
+          active=$(curl -fsSL https://www.php.net/releases/active.php | jq -r '[.[] | keys[]] | .[]')
+          [ -n "$active" ] || { echo "could not read php.net's supported versions"; exit 1; }
+          minors=$(printf '%s\n' $MINORS $active | awk -F. '$1 > 8 || ($1 == 8 && $2 >= 1)' | sort -uV)
+          echo "minors: $(echo $minors)"
           include='[]'
-          for minor in $MINORS; do
+          for minor in $minors; do
             latest=$(curl -fsSL "https://www.php.net/releases/index.php?json&max=1&version=$minor" | jq -r 'keys[0]')
             for arch in x86_64 aarch64; do
               published=$(jq -r --arg m "$minor." --arg a "$arch" \

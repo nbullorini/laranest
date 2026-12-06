@@ -14,8 +14,13 @@ const checking = ref(false)
 const checkedAt = ref<Date | null>(null)
 
 const updates = computed(() => (props.info?.installed ?? []).filter((v) => v.update))
-// static-php's generic set is the fallback while Laranest's own builds are unreachable.
-const reducedSet = computed(() => (props.info?.available ?? []).some((r) => r.source === 'static-php'))
+// static-php's generic set stands in for a minor Laranest builds (8.1+) only
+// while its own builds are unreachable. Older minors (8.0) only exist there.
+const builtByLaranest = (minor: string) => {
+  const [major, min] = minor.split('.').map(Number)
+  return major > 8 || (major === 8 && min >= 1)
+}
+const reducedSet = computed(() => (props.info?.available ?? []).some((r) => r.source === 'static-php' && builtByLaranest(r.minor)))
 
 function originLabel(v: PHPVersion) {
   if (v.source === 'system') return 'system (apt)'
@@ -92,7 +97,7 @@ async function updateAll() {
               <span v-else-if="v.source === 'system'" class="muted small">updated with apt</span>
               <span v-else class="muted small">up to date</span>
             </td>
-            <td>
+            <td class="used-by">
               <span v-if="!v.used_by.length" class="muted small">—</span>
               <a v-for="id in v.used_by" :key="id" href="#" class="app-link" @click.prevent="emit('openApp', id)">{{ id }}</a>
             </td>
@@ -109,7 +114,10 @@ async function updateAll() {
           </tr>
           <tr v-for="r in info?.available ?? []" :key="'dl' + r.minor" class="downloadable">
             <td class="mono muted">{{ r.version }}</td>
-            <td><span class="muted small">not installed</span></td>
+            <td>
+              <span class="muted small">not installed</span>
+              <span v-if="r.source === 'static-php'" class="muted small" title="static-php's generic set: no intl, opcache or sodium"> · generic set</span>
+            </td>
             <td />
             <td />
             <td class="right">
@@ -155,5 +163,8 @@ async function updateAll() {
   .versions td:empty { display: none; }
 }
 .right { text-align: right; white-space: nowrap; }
-.app-link { color: var(--brand); margin-right: 8px; text-decoration: none; }
+/* The apps using a version wrap onto more lines: kept on one, a long list
+   pushed the actions out of the modal. */
+.versions td.used-by { white-space: normal; width: 100%; }
+.app-link { color: var(--brand); margin-right: 8px; text-decoration: none; display: inline-block; white-space: nowrap; }
 </style>
