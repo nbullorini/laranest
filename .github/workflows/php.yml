@@ -1,8 +1,11 @@
 # Builds Laranest's static PHP (cli + fpm) with static-php-cli and publishes
 # them to the "php" release, which `laranest` downloads from (no root needed).
 #
-# glibc builds (spc-gnu-docker, CentOS 7 / glibc 2.17): they run on any modern
-# distro and, unlike musl ones, can load extra extensions with dl()/php.ini.
+# glibc builds (static-php-cli 3's SPC_TARGET=<arch>-linux-gnu.2.17, with
+# zig, for the architecture's baseline CPU: "native" would tune them to the
+# runner's CPU and crash elsewhere): they need only glibc 2.17, so they run on any modern distro (the
+# smoke test checks it) and, unlike musl ones, can load extra extensions with
+# dl()/php.ini.
 #
 # Windows uses the official windows.php.net builds instead; the only thing
 # published here for it is vcruntime-x64.zip: the Visual C++ runtime DLLs
@@ -48,9 +51,11 @@ on:
     - cron: "0 6 * * *" # daily: only builds when php.net has a new patch or minor
 
 env:
-  SPC_VERSION: "2.8.5"
-  # The newest minor SPC_VERSION can build (8.6 needs static-php-cli 3, whose
-  # commands changed): newer ones are reported and skipped, not failed daily.
+  SPC_VERSION: "3.0.0"
+  # The newest minor SPC_VERSION can build: newer ones are reported and
+  # skipped (until SPC_VERSION is updated), not failed daily.
+  # 8.6 waits for its extensions: no Xdebug, APCu, igbinary or redis release
+  # supports it yet (Dec 2026). Raise it to "8.6" once they do.
   SPC_MAX_MINOR: "8.5"
   RELEASE_TAG: php
   MINORS: "8.1" # besides php.net's supported minors (still published after their end of life)
@@ -153,12 +158,12 @@ jobs:
         with:
           sparse-checkout: php
 
-      - name: Checkout static-php-cli ${{ env.SPC_VERSION }}
-        uses: actions/checkout@v4
-        with:
-          repository: crazywhalecc/static-php-cli
-          ref: ${{ env.SPC_VERSION }}
-          path: spc
+      - name: static-php-cli ${{ env.SPC_VERSION }}
+        run: |
+          mkdir -p spc
+          curl -fsSL --retry 3 -o spc/spc "https://dl.static-php.dev/v3/spc-bin/$SPC_VERSION/spc-linux-${{ matrix.arch }}"
+          chmod +x spc/spc
+          spc/spc --version
 
       - name: Cache sources
         uses: actions/cache@v4
@@ -166,21 +171,39 @@ jobs:
           path: spc/downloads
           key: spc-${{ env.SPC_VERSION }}-${{ matrix.arch }}-php${{ matrix.php }}-${{ hashFiles('php/extensions.txt') }}
 
-      - name: Download sources
-        working-directory: spc
-        run: |
-          # Xdebug's latest stable from PECL (left alone, it would pick a pre-release).
-          xdebug=$(curl -fsSL https://pecl.php.net/rest/r/xdebug/stable.txt)
-          ./bin/spc-gnu-docker download \
-            --with-php=${{ matrix.php }} \
-            --for-extensions="$(cat ../php/extensions.txt),xdebug" \
-            --custom-url "xdebug:https://pecl.php.net/get/xdebug-$xdebug.tgz" \
-            --prefer-pre-built \
-            --ignore-cache-sources=php-src
-
+      # Downloads what it needs (PHP's latest patch, the libraries, Xdebug's
+      # latest stable through PIE) and builds cli + fpm with Xdebug as a
+      # shared extension, against glibc 2.17.
       - name: Build
         working-directory: spc
-        run: ./bin/spc-gnu-docker build "$(cat ../php/extensions.txt)" --build-shared=xdebug --build-cli --build-fpm
+        env:
+          # The architecture's baseline CPU, never "native": that would use the
+          # runner's newer instructions (AVX-512…) and crash on other CPUs.
+          SPC_TARGET: ${{ matrix.arch }}-linux-gnu.2.17
+          SPC_ENABLE_LOG_FILE: "true" # in spc/log, uploaded if the build fails
+          # static-php-cli resolves every source through GitHub's API: without
+          # a token, a dozen builds at once hit the anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exts=$(cat ../php/extensions.txt)
+          dl=()
+          case "${{ matrix.php }}" in
+            8.1)
+              # PHP 8.1 (end of life) doesn't compile against OpenSSL 4, which
+              # static-php-cli 3 uses: keep it on the 3.5 LTS, as it always was.
+              ssl=$(gh release list -R openssl/openssl --limit 50 --json tagName -q '.[].tagName' | grep -E '^openssl-3\.5\.[0-9]+$' | sort -V | tail -1)
+              echo "PHP 8.1 with $ssl"
+              dl+=(--dl-custom-url "openssl:https://github.com/openssl/openssl/releases/download/$ssl/$ssl.tar.gz") ;;
+            8.6)
+              # No APCu release supports PHP 8.6 yet (5.1.28 doesn't compile;
+              # the fix is only on its master): add it back once one does.
+              exts=$(tr ',' '\n' <<<"$exts" | grep -vx apcu | paste -sd,)
+              echo "PHP 8.6 without apcu" ;;
+          esac
+          ./spc doctor --auto-fix
+          ./spc build:php "$exts" --build-shared=xdebug --build-cli --build-fpm \
+            --dl-with-php=${{ matrix.php }} --dl-prefer-binary --dl-retry=3 --dl-ignore-cache-sources=php-src "${dl[@]}"
 
       - name: Smoke test
         run: |
@@ -194,6 +217,17 @@ jobs:
           [ -n "$xdebug" ] || { echo "xdebug.so was not built"; exit 1; }
           $bin/php -d zend_extension="$PWD/$xdebug" -v | grep -i "with Xdebug v3\.[0-9]*\.[0-9]*,"
           $bin/php-fpm -d zend_extension="$PWD/$xdebug" -m | grep -ix xdebug
+          # Runs on any distro with glibc 2.17+ (what the builds have always required).
+          newest=$(objdump -T $bin/php $bin/php-fpm "$xdebug" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "newest glibc symbol: $newest"
+          [ "$(printf '%s\n' "$newest" 2.17 | sort -V | tail -1)" = 2.17 ] || { echo "needs glibc $newest, more than 2.17"; exit 1; }
+          # Runs on old CPUs too, not only on the runner's: emulate one that
+          # predates AVX (x86_64) or any extension beyond ARMv8.0 (aarch64).
+          sudo apt-get install -y -qq qemu-user > /dev/null
+          if [ "${{ matrix.arch }}" = x86_64 ]; then cpu="qemu-x86_64 -cpu Westmere"; else cpu="qemu-aarch64 -cpu cortex-a53"; fi
+          $cpu $bin/php -r 'echo "runs on an old CPU: PHP ", PHP_VERSION, "\n";'
+          $cpu $bin/php-fpm -v
+          $cpu $bin/php -d zend_extension="$PWD/$xdebug" -m | grep -ix xdebug
 
       - name: Package
         id: pkg
