@@ -53,9 +53,16 @@ type Catalog struct {
 	mu      sync.Mutex
 	cached  []Release
 	fetched time.Time
+	ttl     time.Duration // how long cached stays fresh
 }
 
-const catalogTTL = time.Hour
+const (
+	catalogTTL = time.Hour
+	// catalogRetryTTL is how long a catalog built without our manifest (a
+	// GitHub blip) is kept: only static-php's reduced builds are in it, so
+	// the manifest is tried again soon.
+	catalogRetryTTL = time.Minute
+)
 
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
@@ -63,7 +70,7 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 func (c *Catalog) Releases(ctx context.Context) ([]Release, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cached != nil && time.Since(c.fetched) < catalogTTL {
+	if c.cached != nil && time.Since(c.fetched) < c.ttl {
 		return c.cached, nil
 	}
 	if runtime.GOOS == "windows" {
@@ -71,7 +78,7 @@ func (c *Catalog) Releases(ctx context.Context) ([]Release, error) {
 		if err != nil {
 			return nil, fmt.Errorf("could not get the list of PHP versions: %w", err)
 		}
-		c.cached, c.fetched = rels, time.Now()
+		c.cached, c.fetched, c.ttl = rels, time.Now(), catalogTTL
 		return c.cached, nil
 	}
 	ours, errOurs := c.fromManifest(ctx)
@@ -79,7 +86,10 @@ func (c *Catalog) Releases(ctx context.Context) ([]Release, error) {
 	if errOurs != nil && errGeneric != nil {
 		return nil, fmt.Errorf("could not get the list of PHP versions: %w", errors.Join(errOurs, errGeneric))
 	}
-	c.cached, c.fetched = mergeCatalogs(latestPerMinor(ours), latestPerMinor(generic)), time.Now()
+	c.cached, c.fetched, c.ttl = mergeCatalogs(latestPerMinor(ours), latestPerMinor(generic)), time.Now(), catalogTTL
+	if errOurs != nil {
+		c.ttl = catalogRetryTTL
+	}
 	return c.cached, nil
 }
 

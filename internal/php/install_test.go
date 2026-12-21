@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -184,5 +185,43 @@ func TestMergeCatalogsPrefersOursPerVersion(t *testing.T) {
 	got := mergeCatalogs(ours, generic)
 	if len(got) != 2 || got[0].Version != "8.4.27" || got[1].Version != "8.2.32" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCatalogRetriesManifestSoon(t *testing.T) {
+	a := arch()
+	var manifestUp atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json", "/manifest-macos.json":
+			if !manifestUp.Load() {
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprintf(w, `{"php":[{"version":"8.4.1","arch":%q,"url":"%s/a.tgz","sha256":"x"}]}`, a, srv.URL)
+		case "/generic/":
+			fmt.Fprintf(w, `<a href="php-8.4.0-cli-%[2]s-%[1]s.tar.gz">x</a> <a href="php-8.4.0-fpm-%[2]s-%[1]s.tar.gz">x</a>`, a, platform())
+		}
+	}))
+	defer srv.Close()
+
+	c := &Catalog{ManifestURL: srv.URL + "/manifest.json", GenericURL: srv.URL + "/generic/"}
+	rels, err := c.Releases(context.Background())
+	if err != nil || len(rels) != 1 || rels[0].Source == SourceLaranest {
+		t.Fatalf("manifest down: want the generic build, got %+v, %v", rels, err)
+	}
+	if c.ttl != catalogRetryTTL {
+		t.Fatalf("a catalog without the manifest must expire soon, ttl = %s", c.ttl)
+	}
+
+	manifestUp.Store(true)
+	c.fetched = c.fetched.Add(-2 * catalogRetryTTL)
+	rels, err = c.Releases(context.Background())
+	if err != nil || len(rels) != 1 || rels[0].Source != SourceLaranest || rels[0].Version != "8.4.1" {
+		t.Fatalf("manifest back: want our build, got %+v, %v", rels, err)
+	}
+	if c.ttl != catalogTTL {
+		t.Errorf("ttl = %s, want %s", c.ttl, catalogTTL)
 	}
 }

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -258,7 +261,10 @@ func updatePHP(versions []string) error {
 		}
 	}
 
-	cfg, _ := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
 	for _, v := range versions {
 		fmt.Fprintf(os.Stderr, "Updating PHP %s to %s…\n", v, latest[v].Version)
 		restarted, err := daemonUpdatePHP(cfg, v)
@@ -281,6 +287,17 @@ func updatePHP(versions []string) error {
 
 var errDaemonDown = errors.New("daemon unavailable")
 
+// phpUpdateClient waits as long as the daemon may take to update (it gives
+// itself 15 minutes), but gives up connecting quickly so a stopped daemon
+// means updating here instead.
+var phpUpdateClient = &http.Client{
+	Timeout: 16 * time.Minute,
+	Transport: &http.Transport{
+		Proxy:       nil,
+		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+	},
+}
+
 func daemonUpdatePHP(cfg config.Config, version string) ([]string, error) {
 	req, err := http.NewRequest(http.MethodPost, "http://"+cfg.PanelAddr+"/api/php/"+version+"/update", nil)
 	if err != nil {
@@ -289,16 +306,29 @@ func daemonUpdatePHP(cfg config.Config, version string) ([]string, error) {
 	if err := config.Authorize(req); err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := phpUpdateClient.Do(req)
 	if err != nil {
-		return nil, errDaemonDown
+		// Only a failed connection means there is no daemon: once it has the
+		// request it may be updating, so don't update at the same time here.
+		if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+			return nil, errDaemonDown
+		}
+		return nil, fmt.Errorf("asking Laranest to update: %w", err)
 	}
 	defer resp.Body.Close()
 	var body struct {
 		Restarted []string `json:"restarted"`
 		Error     string   `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
+		return nil, fmt.Errorf("unexpected answer from Laranest on %s: %s", cfg.PanelAddr, resp.Status)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		if body.Error == "" {
+			body.Error = resp.Status
+		}
+		return nil, errors.New(body.Error)
+	}
 	if body.Error != "" {
 		return body.Restarted, errors.New(body.Error)
 	}

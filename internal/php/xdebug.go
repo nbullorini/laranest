@@ -96,11 +96,24 @@ func (in *Installer) xdebugFile(ctx context.Context, rt Runtime) (string, error)
 		if sum := sha256.Sum256(data); !strings.EqualFold(hex.EncodeToString(sum[:]), rel.XdebugSHA256) {
 			return nil, errors.New("downloading Xdebug: checksum mismatch")
 		}
-		tmp := so + ".tmp"
-		if err := os.WriteFile(tmp, data, 0o755); err != nil {
+		// A temp file of its own: the daemon and `laranest php` may both be
+		// fetching it.
+		f, err := os.CreateTemp(dir, ".xdebug-*.so")
+		if err != nil {
 			return nil, err
 		}
-		return nil, os.Rename(tmp, so)
+		defer os.Remove(f.Name()) // no-op once renamed
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Chmod(f.Name(), 0o755)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, os.Rename(f.Name(), so)
 	})
 	return so, err
 }

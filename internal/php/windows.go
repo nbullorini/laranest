@@ -175,6 +175,11 @@ func installPECL(ctx context.Context, name, minor, phpURL, extDir string) error 
 		if err != nil {
 			return err
 		}
+		// No checksum: downloads.php.net publishes none for PECL builds (no
+		// .sha256 sidecars, no hashes in its listings; pecl.php.net only
+		// covers the source tarballs). The download is over HTTPS from
+		// php.net and must be a valid zip holding the expected DLL (Xdebug
+		// is also checked to load before an app uses it).
 		err = downloadZip(ctx, url, "", nil, tmp)
 		if err == nil {
 			err = os.Rename(filepath.Join(tmp, "php_"+name+".dll"), filepath.Join(extDir, "php_"+name+".dll"))

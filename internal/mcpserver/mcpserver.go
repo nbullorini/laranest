@@ -114,10 +114,18 @@ func (c *client) do(ctx context.Context, method, path string, body any) (json.Ra
 	return data, nil
 }
 
+// Reading the log stream: it has no end-of-backlog marker, so the backlog is
+// taken as complete once lines stop arriving for logsIdle (a slow journal,
+// common on WSL, can take a while to send the first one), within logsMax.
+var (
+	logsIdle = 300 * time.Millisecond
+	logsMax  = 5 * time.Second
+)
+
 // logs reads the last lines of a process's output from the daemon's live
 // stream (Server-Sent Events): the backlog arrives first.
 func (c *client) logs(ctx context.Context, app, process string, lines int) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, logsMax)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.base+"/apps/"+url.PathEscape(app)+"/logs/"+url.PathEscape(process), nil)
@@ -135,28 +143,66 @@ func (c *client) logs(ctx context.Context, app, process string, lines int) ([]st
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(data, &e)
+		if e.Error == "" {
+			e.Error = resp.Status
+		}
 		return nil, apiError{e.Error}
 	}
-	var out []string
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() { // ends when the timeout cuts the stream
-		data, ok := strings.CutPrefix(sc.Text(), "data: ")
-		if !ok {
-			continue
-		}
-		var l struct {
-			Time   time.Time `json:"time"`
-			Stream string    `json:"stream"`
-			Text   string    `json:"text"`
-		}
-		if json.Unmarshal([]byte(data), &l) == nil {
-			prefix := ""
-			if l.Stream == "sys" {
-				prefix = "[laranest] "
+
+	// The scanner runs apart so the wait can end on idleness; closing the
+	// body (deferred above) unblocks it.
+	events := make(chan string)
+	scanErr := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			data, ok := strings.CutPrefix(sc.Text(), "data: ")
+			if !ok {
+				continue
 			}
-			out = append(out, l.Time.Format("15:04:05")+" "+prefix+l.Text)
+			select {
+			case events <- data:
+			case <-ctx.Done():
+				return
+			}
 		}
+		scanErr <- sc.Err()
+	}()
+
+	var out []string
+	var idle <-chan time.Time // armed after the first line
+	var readErr error
+read:
+	for {
+		select {
+		case data := <-events:
+			var l struct {
+				Time   time.Time `json:"time"`
+				Stream string    `json:"stream"`
+				Text   string    `json:"text"`
+			}
+			if json.Unmarshal([]byte(data), &l) == nil {
+				prefix := ""
+				if l.Stream == "sys" {
+					prefix = "[laranest] "
+				}
+				out = append(out, l.Time.Format("15:04:05")+" "+prefix+l.Text)
+			}
+			idle = time.After(logsIdle)
+		case <-idle:
+			break read
+		case err := <-scanErr:
+			if err != nil && ctx.Err() == nil {
+				readErr = err
+			}
+			break read
+		case <-ctx.Done():
+			break read
+		}
+	}
+	if len(out) == 0 && readErr != nil {
+		return nil, apiError{"couldn't read the logs: " + readErr.Error()}
 	}
 	if len(out) > lines {
 		out = out[len(out)-lines:]
