@@ -200,6 +200,8 @@ func replaceFile(path string, data []byte) error {
 		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Rename(old, path) // put the previous exe back
+		_ = os.Remove(tmp)
 		return err
 	}
 	_ = os.Remove(old) // fails while the old one still runs; cleaned up next time

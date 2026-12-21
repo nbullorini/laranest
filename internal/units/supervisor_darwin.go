@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/nbullorini/laranest/internal/fsutil"
 )
 
 // On macOS a process's group is a Unix process group of its own: stopping
@@ -110,6 +112,6 @@ func saveGroupsLocked() {
 		saved.IDs = append(saved.IDs, id)
 	}
 	if data, err := json.Marshal(saved); err == nil {
-		_ = os.WriteFile(groups.path, data, 0o644)
+		_ = fsutil.WriteFileAtomic(groups.path, data, 0o644)
 	}
 }
