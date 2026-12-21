@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
-import { api, setToken, signinError } from './api'
+import { api, ApiError, setToken, signinError } from './api'
 
 // Shown when the panel has no valid token, e.g. opened from a bookmark in a
 // new browser. `laranest open` signs it in; pasting the token works too.
@@ -12,12 +12,16 @@ const checking = ref(false)
 async function signIn() {
   error.value = ''
   checking.value = true
-  setToken(token.value.trim())
+  const typed = token.value.trim()
   try {
-    await api.system()
-  } catch {
-    setToken('')
-    error.value = 'That token is not this Laranest’s.'
+    // Checked before it is kept: signing in swaps this page for the panel.
+    await api.checkToken(typed)
+    setToken(typed)
+  } catch (e) {
+    // Only a 401 says the token is wrong; otherwise the typed one stays.
+    error.value = e instanceof ApiError && e.status === 401
+      ? 'That token is not this Laranest’s.'
+      : `Could not reach Laranest (${(e as Error).message}). Is it running?`
   } finally {
     checking.value = false
   }

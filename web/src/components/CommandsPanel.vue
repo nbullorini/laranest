@@ -17,6 +17,8 @@ const starting = ref(false)
 const outBox = ref<HTMLElement | null>(null)
 const ansi = new AnsiUp() // escapes HTML before adding color spans
 let timer: number | undefined
+let stopped = false
+let lastError = '' // the poll shows an error once, not on every tick
 
 const common = ['php artisan migrate', 'php artisan optimize:clear', 'php artisan storage:link', 'composer install', 'npm install', 'npm run build']
 const suggestions = computed(() => {
@@ -30,20 +32,28 @@ const suggestions = computed(() => {
 const running = computed(() => commands.value.some((c) => c.status === 'running'))
 
 async function load() {
+  const appId = props.appId
   try {
     const before = new Set(commands.value.filter((c) => c.status === 'running').map((c) => c.id))
-    commands.value = await api.commands(props.appId)
+    const list = await api.commands(appId)
+    if (stopped || appId !== props.appId) return // an answer for the previous app
+    commands.value = list
     if (commands.value.some((c) => before.has(c.id) && c.status !== 'running')) emit('finished')
     if (open.value) await loadOutput(open.value)
+    lastError = ''
   } catch (e) {
-    message.error((e as Error).message)
+    const msg = (e as Error).message
+    if (!stopped && appId === props.appId && msg !== lastError) message.error(msg)
+    lastError = msg
   }
 }
 
 async function loadOutput(id: string) {
+  const appId = props.appId
   const box = outBox.value
   const atEnd = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 40
-  const c = await api.command(props.appId, id)
+  const c = await api.command(appId, id)
+  if (stopped || appId !== props.appId) return
   outputs.value[id] = ansi.ansi_to_html(c.output || '')
   if (atEnd) nextTick(() => outBox.value?.scrollTo({ top: outBox.value.scrollHeight }))
 }
@@ -92,10 +102,14 @@ function tagText(c: Command) {
 // Poll while something runs (the output grows) and slowly otherwise.
 function schedule() {
   clearTimeout(timer)
+  if (stopped) return
   timer = window.setTimeout(async () => { await load(); schedule() }, running.value ? 1000 : 5000)
 }
-watch(() => props.appId, async () => { open.value = null; outputs.value = {}; await load(); schedule() }, { immediate: true })
-onBeforeUnmount(() => clearTimeout(timer))
+watch(() => props.appId, async () => { open.value = null; commands.value = []; outputs.value = {}; lastError = ''; await load(); schedule() }, { immediate: true })
+onBeforeUnmount(() => {
+  stopped = true
+  clearTimeout(timer)
+})
 
 defineExpose({ run })
 </script>

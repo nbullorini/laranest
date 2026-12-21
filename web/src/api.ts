@@ -292,7 +292,12 @@ export interface AppResult {
   error?: string
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** The HTTP status of the response. */
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   await signingIn
@@ -306,11 +311,20 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (res.status === 401) signedOut.value = true
   if (res.status === 204) return undefined as T
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(data.error ?? `${res.status} ${res.statusText}`)
+  if (!res.ok) throw new ApiError(data.error ?? `${res.status} ${res.statusText}`, res.status)
   return data as T
 }
 
+/** Checks a token without signing in with it: an ApiError with status 401 means it is wrong. */
+async function checkToken(token: string): Promise<void> {
+  const res = await fetch('/api/system', { headers: { Authorization: `Bearer ${token}` } })
+  if (res.ok) return
+  const data = await res.json().catch(() => ({}))
+  throw new ApiError(data.error ?? `${res.status} ${res.statusText}`, res.status)
+}
+
 export const api = {
+  checkToken,
   system: () => request<System>('GET', '/system'),
   health: () => request<{ status: string; version: string }>('GET', '/health'),
   checkUpdate: (refresh = false) => request<UpdateStatus>('GET', `/update${refresh ? '?refresh=1' : ''}`),

@@ -14,14 +14,36 @@ const box = ref<HTMLElement | null>(null)
 const ansi = new AnsiUp() // escapes HTML before adding color spans
 let source: EventSource | null = null
 let seq = 0
+let retry = 0
+let unmounted = false
 
 function connect() {
-  source?.close()
   lines.value = []
   follow.value = true
+  open()
+}
+
+function open() {
+  clearTimeout(retry)
+  source?.close()
   source = new EventSource(api.logsURL(props.appId, props.process))
+  // The daemon sends its backlog on every connection: start over with it.
+  source.onopen = () => (lines.value = [])
+  // EventSource would reconnect by itself and append that backlog again:
+  // reconnect here instead. The old lines stay until the daemon answers.
+  source.onerror = () => {
+    source?.close()
+    source = null
+    clearTimeout(retry)
+    if (!unmounted) retry = window.setTimeout(open, 2000)
+  }
   source.onmessage = (ev) => {
-    const l = JSON.parse(ev.data) as LogLine
+    let l: LogLine
+    try {
+      l = JSON.parse(ev.data) as LogLine
+    } catch {
+      return // not a log line
+    }
     lines.value.push({ key: seq++, html: ansi.ansi_to_html(l.text), stream: l.stream, time: new Date(l.time).toLocaleTimeString() })
     if (lines.value.length > MAX_LINES) lines.value.splice(0, lines.value.length - MAX_LINES)
     if (follow.value) nextTick(scrollToEnd)
@@ -43,7 +65,11 @@ function jump() {
 }
 
 watch(() => [props.appId, props.process], connect, { immediate: true })
-onBeforeUnmount(() => source?.close())
+onBeforeUnmount(() => {
+  unmounted = true
+  clearTimeout(retry)
+  source?.close()
+})
 </script>
 
 <template>

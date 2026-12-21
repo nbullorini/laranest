@@ -19,6 +19,8 @@ async function checkUpdate() {
     emit('update', st)
     if (st.error) message.error(st.error)
     else if (!st.available) message.success('Laranest is up to date')
+  } catch (e) {
+    message.error((e as Error).message)
   } finally {
     checking.value = false
   }
