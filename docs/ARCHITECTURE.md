@@ -61,7 +61,8 @@ and Composer's `~8.0` meaning `>=8.0 <9.0`).
 When an app is added (and on "Re-detect"): Laravel version, PHP requirement,
 packages (Horizon, Reverb, Octane, Pulse, Livewire, Inertia), queue driver,
 scheduled tasks (`schedule:list`) and Vite. That gives the recommended
-processes.
+processes. On Laravel 11+, a `.env` that leaves out `QUEUE_CONNECTION` or
+`DB_CONNECTION` gets the framework's defaults (the `database` queue, SQLite).
 
 On every view, fast checks run: `.env`/`APP_KEY`/`APP_URL`, permissions,
 missing extensions (`ext-*` of `composer.json` and `composer.lock`), Vite CORS
@@ -155,7 +156,7 @@ processes (only the ones listed; the rest keep Laranest's recommendation),
 command overrides, custom processes and the web mode. Unknown fields are
 errors, so a typo is reported instead of ignored. The app stores the SHA-256
 of the file it last applied: on add, start and re-detect a different file is
-applied again (validated first; a broken one is a warning and leaves the
+applied again (a running app restarts with it; validated first; a broken one is a warning and leaves the
 settings alone). Saving from the panel writes the app's current settings and
 records their hash. On Windows, saving keeps a `horizon: true` from the file,
 as Windows runs `queue:work` instead.

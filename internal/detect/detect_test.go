@@ -158,3 +158,51 @@ func TestPHPRequirement(t *testing.T) {
 		t.Errorf("PHPMax=%q LockPHP=%v", d.PHPMax, d.LockPHP)
 	}
 }
+
+// Laravel 11+ falls back to the database queue and SQLite when .env leaves
+// QUEUE_CONNECTION / DB_CONNECTION out; older versions and present keys keep
+// their values.
+func TestFrameworkDefaults(t *testing.T) {
+	cases := []struct {
+		version   string
+		env       map[string]string
+		queue, db string
+		worker    bool
+	}{
+		{"12.3.0", map[string]string{}, "database", "sqlite", true},
+		{"^11.0", map[string]string{"QUEUE_CONNECTION": "", "DB_CONNECTION": "mysql"}, "", "mysql", false},
+		{"11.0.0", map[string]string{"QUEUE_CONNECTION": "sync"}, "sync", "sqlite", false},
+		{"10.48.0", map[string]string{}, "", "", false},
+		{"", map[string]string{}, "", "", false},
+	}
+	for _, c := range cases {
+		d := &Detection{LaravelVersion: c.version, Packages: map[string]bool{}}
+		env := frameworkDefaults(d, c.env)
+		if env["QUEUE_CONNECTION"] != c.queue || env["DB_CONNECTION"] != c.db {
+			t.Errorf("%q %v: queue=%q db=%q, want %q %q", c.version, c.env, env["QUEUE_CONNECTION"], env["DB_CONNECTION"], c.queue, c.db)
+		}
+		if got := recommend(d, c.env).Queue; got != c.worker {
+			t.Errorf("%q %v: queue worker = %v, want %v", c.version, c.env, got, c.worker)
+		}
+	}
+}
+
+func TestCheckServicesDefaultDatabase(t *testing.T) {
+	// Laravel 12 without DB_CONNECTION uses SQLite: a missing file, not MySQL.
+	root := laravelProject(t, "APP_KEY=x\n", "")
+	if err := os.Remove(filepath.Join(root, "database", "database.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Inspect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := codes(CheckServices(d, loadEnv(root), Context{})); !slices.Contains(got, "db_sqlite") {
+		t.Errorf("Laravel 12, no DB_CONNECTION: codes = %v, want db_sqlite", got)
+	}
+	// Laravel 10 still means MySQL.
+	d.LaravelVersion = "10.48.0"
+	if got := codes(CheckServices(d, loadEnv(root), Context{})); !slices.Contains(got, "db_env") {
+		t.Errorf("Laravel 10, no DB_CONNECTION: codes = %v, want db_env", got)
+	}
+}
