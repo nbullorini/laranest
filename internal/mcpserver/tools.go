@@ -327,7 +327,15 @@ func register(s *mcp.Server, c *client) {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_command", Annotations: read,
 		Description: "The state, exit code and output of a command started with run_command (or from the panel)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in commandRef) (*mcp.CallToolResult, any, error) {
-			return result(c.do(ctx, http.MethodGet, "/apps/"+url.PathEscape(in.ID)+"/commands/"+url.PathEscape(in.CommandID), nil))
+			data, err := c.do(ctx, http.MethodGet, "/apps/"+url.PathEscape(in.ID)+"/commands/"+url.PathEscape(in.CommandID), nil)
+			if err != nil {
+				return result(data, err)
+			}
+			var cmd map[string]any
+			if err := json.Unmarshal(data, &cmd); err != nil {
+				return nil, nil, err
+			}
+			return commandResult(cmd)
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "list_commands", Annotations: read,
@@ -490,7 +498,7 @@ func runCommand(ctx context.Context, c *client, app, line, fixes string, wait in
 			if cmd["unresolved"] == true {
 				cmd["note"] = "it exited without errors, but the warning it was run for is still there: read its output"
 			}
-			return textResult(cmd)
+			return commandResult(cmd)
 		}
 		select {
 		case <-ctx.Done():
@@ -498,6 +506,18 @@ func runCommand(ctx context.Context, c *client, app, line, fixes string, wait in
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// commandResult returns a command's state, flagged as a tool error when it
+// failed (its output stays in the text, for the model to read).
+func commandResult(cmd map[string]any) (*mcp.CallToolResult, any, error) {
+	r, meta, err := textResult(cmd)
+	if r != nil {
+		code, _ := cmd["exit_code"].(float64)
+		status := cmd["status"]
+		r.IsError = status == "failed" || (code != 0 && status != "running" && status != "stopped")
+	}
+	return r, meta, err
 }
 
 // merge applies the processes given over base (current or recommended).

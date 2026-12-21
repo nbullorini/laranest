@@ -489,28 +489,45 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
+	// End the stream (and journalctl) when the client goes away or the
+	// daemon stops.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(s.stopping, cancel)()
+
 	lines := make(chan units.Line, 256)
 	go func() {
 		defer close(lines)
-		_ = units.Follow(r.Context(), unit, 500, func(l units.Line) { lines <- l })
+		_ = units.Follow(ctx, unit, 500, func(l units.Line) {
+			select {
+			case lines <- l:
+			case <-ctx.Done():
+			}
+		})
 	}()
 
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case l, ok := <-lines:
 			if !ok {
 				return
 			}
 			data, _ := json.Marshal(l)
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return
+			}
 			// Flush once the burst (e.g. the backlog) is drained, not per line.
 			if len(lines) == 0 {
 				flusher.Flush()
 			}
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

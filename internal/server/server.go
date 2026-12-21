@@ -25,6 +25,10 @@ type Server struct {
 	http *http.Server
 	quit chan struct{} // closed by POST /api/shutdown
 	once sync.Once
+	// stopping is cancelled when the server shuts down, so endless streams
+	// (logs) end instead of holding up the graceful shutdown.
+	stopping context.Context
+	stop     context.CancelFunc
 
 	token  string       // the API token, which POST /api/signin hands out
 	signin *signinCodes // one-time codes for sign-in links
@@ -34,6 +38,7 @@ type Server struct {
 
 func New(cfg config.Config, token string, ui fs.FS, mgr *apps.Manager) *Server {
 	s := &Server{cfg: cfg, ui: ui, apps: mgr, quit: make(chan struct{}), token: token, signin: newSigninCodes()}
+	s.stopping, s.stop = context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -44,6 +49,7 @@ func New(cfg config.Config, token string, ui fs.FS, mgr *apps.Manager) *Server {
 		Handler:           guard(cfg, token, mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.http.RegisterOnShutdown(s.stop)
 	return s
 }
 
@@ -57,18 +63,26 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 	select {
 	case <-s.quit:
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return s.http.Shutdown(shutdownCtx)
+		s.shutdown()
+		return nil
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return s.http.Shutdown(shutdownCtx)
+		s.shutdown()
+		return nil
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+// shutdown stops gracefully, cutting whatever is still open after 5 s.
+func (s *Server) shutdown() {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.http.Shutdown(shutdownCtx); err != nil {
+		slog.Warn("panel: requests still open at shutdown, closing them", "err", err)
+		_ = s.http.Close()
 	}
 }
 

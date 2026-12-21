@@ -3,11 +3,13 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -24,6 +26,10 @@ func fakeAPI(t *testing.T) *httptest.Server {
 	mux.HandleFunc("POST /api/apps/shop/commands", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
+		if body["line"] == "php artisan fail" {
+			w.Write([]byte(`{"id":"c2","status":"running"}`))
+			return
+		}
 		if body["line"] != "php artisan migrate" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			w.Write([]byte(`{"error":"only php, composer, npm, npx, node commands can run from the panel"}`))
@@ -37,6 +43,30 @@ func fakeAPI(t *testing.T) *httptest.Server {
 			return
 		}
 		w.Write([]byte(`{"id":"c1","status":"ok","exit_code":0,"output":"Migrating… DONE"}`))
+	})
+	mux.HandleFunc("GET /api/apps/shop/commands/c2", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id":"c2","status":"failed","exit_code":1,"output":"SQLSTATE[HY000] Connection refused"}`))
+	})
+	// A slow journal: the backlog starts after a second, then stays open.
+	mux.HandleFunc("GET /api/apps/shop/logs/web", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(time.Second)
+		for i := range 3 {
+			fmt.Fprintf(w, "data: {\"time\":\"2026-01-01T10:00:00Z\",\"stream\":\"out\",\"text\":\"line %d\"}\n\n", i)
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	// A stream cut mid-chunk.
+	mux.HandleFunc("GET /api/apps/shop/logs/queue", func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n: ping"))
+		conn.Close()
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -129,5 +159,63 @@ func TestRunCommandWaits(t *testing.T) {
 	}
 	if !r.IsError || !strings.Contains(text(t, r), "only php") {
 		t.Errorf("want the API's refusal as a tool error, got %s", text(t, r))
+	}
+}
+
+func TestFailedCommandIsError(t *testing.T) {
+	cs := connect(t)
+	ctx := context.Background()
+	r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "run_command",
+		Arguments: map[string]any{"id": "shop", "command": "php artisan fail"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsError || !strings.Contains(text(t, r), "Connection refused") {
+		t.Errorf("want a tool error with the output, got %v %s", r.IsError, text(t, r))
+	}
+	r, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_command",
+		Arguments: map[string]any{"id": "shop", "command_id": "c2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsError || !strings.Contains(text(t, r), "Connection refused") {
+		t.Errorf("get_command: want a tool error with the output, got %v %s", r.IsError, text(t, r))
+	}
+	r, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_command",
+		Arguments: map[string]any{"id": "shop", "command_id": "c1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.IsError {
+		t.Errorf("get_command on a finished/running command isn't an error: %s", text(t, r))
+	}
+}
+
+func TestLogsWaitsForSlowJournal(t *testing.T) {
+	cs := connect(t)
+	start := time.Now()
+	r, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_logs",
+		Arguments: map[string]any{"id": "shop", "process": "web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := text(t, r)
+	if r.IsError || !strings.Contains(out, "line 0") || !strings.Contains(out, "line 2") {
+		t.Errorf("want the backlog, got %s", out)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %s: should stop once the backlog goes idle", d)
+	}
+}
+
+func TestLogsReadError(t *testing.T) {
+	cs := connect(t)
+	r, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_logs",
+		Arguments: map[string]any{"id": "shop", "process": "queue"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := text(t, r); !r.IsError || strings.Contains(out, "No output yet") {
+		t.Errorf("want a read error, got %v %s", r.IsError, out)
 	}
 }
