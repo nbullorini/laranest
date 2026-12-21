@@ -247,11 +247,20 @@ Loopback is shared by every user of the machine, so the API (everything under
 `<config dir>/token`, readable only by that user (`0600`; on Windows,
 `%LOCALAPPDATA%`'s per-user ACL). The CLI, the MCP server and the dump server
 (through its environment, not its arguments, which `ps` shows) send it as
-`Authorization: Bearer`. The browser gets it once in the link the installer
-prints and `laranest open` opens (`/?token=…`); the UI moves it to
-`localStorage`, which is per port, unlike cookies, which every server on
-`localhost` would receive. The UI's own files are public: without a token it
-asks for one. Log streams (`EventSource`, no headers) pass it as `?token=`.
+`Authorization: Bearer`. Links never carry the token, as a browser's
+arguments are visible to every user (`ps`, `/proc`): `laranest open` asks the
+daemon (`POST /api/signin-code`, with the token) for a one-time code, valid
+for 60 seconds and kept only in the daemon's memory, and opens `/?code=…`.
+The UI removes it from the address bar and trades it for the token
+(`POST /api/signin`, the only API route besides `/api/health` that needs no
+token; the code is compared in constant time and works once). The installer
+prints such a link too, or, if the daemon isn't answering yet, one with the
+token (`/?token=…`, in the user's own terminal), which the UI still accepts.
+The UI keeps the token in `localStorage`, which is per port, unlike cookies,
+which every server on `localhost` would receive. The UI's own files are
+public: without a token it asks for one. The API takes the token as a query
+parameter (`?token=`) only on log streams (`GET /api/apps/{id}/logs/{process}`),
+as `EventSource` can't send headers; everything else needs the header.
 
 ## Releases
 
