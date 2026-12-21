@@ -1,9 +1,11 @@
 import { ref } from 'vue'
 
 // The API needs this Laranest's token (other users of the machine can reach
-// its port too). It arrives once as ?token= (from the installer or
-// `laranest open`) and is kept in localStorage, which, unlike cookies, is
-// per port: another program on localhost never sees it.
+// its port too). Links from `laranest open` and the installer carry a
+// one-time ?code=, which the page trades for the token (a browser's
+// arguments, where links end up, are visible to every user); older links
+// carried ?token= itself, still accepted. The token is kept in localStorage,
+// which, unlike cookies, is per port: another program on localhost never sees it.
 const TOKEN_KEY = 'laranest-token'
 
 function storedToken(): string {
@@ -26,12 +28,17 @@ export function setToken(token: string) {
 }
 
 let currentToken = storedToken()
+let signinCode = ''
 {
   const url = new URL(window.location.href)
   const fromURL = url.searchParams.get('token')
-  if (fromURL) {
+  signinCode = url.searchParams.get('code') ?? ''
+  if (fromURL || signinCode) {
     url.searchParams.delete('token')
+    url.searchParams.delete('code')
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+  }
+  if (fromURL) {
     currentToken = fromURL
     try {
       localStorage.setItem(TOKEN_KEY, fromURL)
@@ -42,7 +49,31 @@ let currentToken = storedToken()
 }
 
 /** True when the panel has no (valid) token: it asks for one instead. */
-export const signedOut = ref(!currentToken && !import.meta.env.DEV) // in dev, Vite's proxy adds it
+export const signedOut = ref(!currentToken && !signinCode && !import.meta.env.DEV) // in dev, Vite's proxy adds it
+/** Why the sign-in link didn't work, if it didn't. */
+export const signinError = ref('')
+
+// API calls wait for the code to be traded.
+const signingIn = signinCode ? redeem(signinCode) : Promise.resolve()
+
+async function redeem(code: string) {
+  try {
+    const res = await fetch('/api/signin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.token) {
+      setToken(data.token)
+      return
+    }
+    signinError.value = data.error ?? `${res.status} ${res.statusText}`
+  } catch (e) {
+    signinError.value = String(e)
+  }
+  signedOut.value = !currentToken // a token from before still works
+}
 
 export interface Processes {
   queue: boolean
@@ -264,6 +295,7 @@ export interface AppResult {
 export class ApiError extends Error {}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  await signingIn
   const headers: Record<string, string> = { Authorization: `Bearer ${currentToken}` }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const res = await fetch(`/api${path}`, {

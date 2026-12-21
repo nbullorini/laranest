@@ -30,11 +30,14 @@ type Server struct {
 	stopping context.Context
 	stop     context.CancelFunc
 
+	token  string       // the API token, which POST /api/signin hands out
+	signin *signinCodes // one-time codes for sign-in links
+
 	updater selfupdate.Updater
 }
 
 func New(cfg config.Config, token string, ui fs.FS, mgr *apps.Manager) *Server {
-	s := &Server{cfg: cfg, ui: ui, apps: mgr, quit: make(chan struct{})}
+	s := &Server{cfg: cfg, ui: ui, apps: mgr, quit: make(chan struct{}), token: token, signin: newSigninCodes()}
 	s.stopping, s.stop = context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()

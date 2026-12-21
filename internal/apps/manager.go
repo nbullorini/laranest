@@ -553,30 +553,34 @@ func (m *Manager) Remove(id string) error {
 func (m *Manager) Start(id string) error {
 	m.mu.Lock()
 	a := m.store.apps[id]
-	m.mu.Unlock()
 	if a == nil {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
-	m.mu.Lock()
+	changed := m.syncProjectLocked(a) // the team's laranest.json changed (a git pull)
+	if changed {
+		_ = m.store.save()
+		m.applyProxyLocked()
+	}
 	running := m.isRunning(a)
 	m.mu.Unlock()
-	if running {
+	if running && !changed {
 		// Already up (e.g. units that survived a daemon restart): nothing to
 		// prepare, so don't resolve or download a runtime it won't use.
 		return nil
 	}
-	m.mu.Lock()
-	if m.syncProjectLocked(a) { // the team's laranest.json changed (a git pull)
-		_ = m.store.save()
-		m.applyProxyLocked()
-	}
-	m.mu.Unlock()
 	prep, err := m.prepare(a) // may download: done without holding m.mu
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.store.apps[id] != a {
+		return ErrNotFound // removed (or renamed) while its runtime downloaded
+	}
+	if changed && m.isRunning(a) {
+		m.stopLocked(a) // restart with the new settings
+	}
 	err = m.startLocked(a, prep)
 	m.applyProxyLocked()
 	return err
@@ -609,6 +613,9 @@ func (m *Manager) Restart(id, process string) error {
 		m.mu.Lock()
 		if err != nil {
 			return err
+		}
+		if m.store.apps[id] != a {
+			return ErrNotFound // removed (or renamed) while its runtime downloaded
 		}
 		m.stopLocked(a)
 		err = m.startLocked(a, prep)
@@ -1049,7 +1056,11 @@ func (m *Manager) specs(a *App, prep prepared) ([]units.Spec, error) {
 		if err != nil {
 			return nil, err
 		}
-		web = rt.FPMCommand(conf)
+		// systemd (or the macOS supervisor) restarts FPM by itself after a
+		// crash or an OOM kill: remove the socket and pid file it left behind
+		// on every start, or FPM can't bind and keeps failing.
+		sock, pid := m.socketPath(a.ID), filepath.Join(m.appStateDir(a.ID), "fpm.pid")
+		web = append([]string{"/bin/sh", "-c", `rm -f -- "$0" "$1"; shift; exec "$@"`, sock, pid}, rt.FPMCommand(conf)...)
 	}
 	web = append(web, prep.xdebug...) // empty in port mode: the command is the user's
 	// Transient units get systemd's environment, not ours: pass PATH so the
@@ -1335,8 +1346,9 @@ func viteWarnings(a *App, procs []units.Status) []detect.Warning {
 	return nil
 }
 
-// portInUse reports whether another program listens on a loopback port, on
-// IPv4 or IPv6 (Node's "localhost" may be either).
+// portInUse reports whether a loopback port can't be used: another program
+// listens on it, on IPv4 or IPv6 (Node's "localhost" may be either), or the
+// system refuses it (e.g. ranges Windows reserves for Hyper-V).
 func portInUse(port int) bool {
 	for _, addr := range []string{"127.0.0.1", "::1"} {
 		ln, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
@@ -1344,8 +1356,13 @@ func portInUse(port int) bool {
 			ln.Close()
 			continue
 		}
-		// WSAEADDRINUSE on Windows; other errors (no IPv6 here) don't count.
-		if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) {
+		if addr == "127.0.0.1" {
+			return true
+		}
+		// On IPv6 only a taken or forbidden port counts (WSAEADDRINUSE and
+		// WSAEACCES on Windows); other errors mean there's no IPv6 here.
+		if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EACCES) ||
+			errors.Is(err, syscall.Errno(10048)) || errors.Is(err, syscall.Errno(10013)) {
 			return true
 		}
 	}

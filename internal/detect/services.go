@@ -36,6 +36,7 @@ const probeTimeout = 2 * time.Second
 // Scout engines and S3 endpoints. It is slow-ish and side-effect free, so
 // callers should cache it (see apps.Manager).
 func CheckServices(d *Detection, env map[string]string, ctx Context) []Warning {
+	env = frameworkDefaults(d, env)
 	var (
 		mu sync.Mutex
 		wg sync.WaitGroup

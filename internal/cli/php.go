@@ -19,6 +19,7 @@ import (
 
 	"github.com/nbullorini/laranest/internal/apps"
 	"github.com/nbullorini/laranest/internal/config"
+	"github.com/nbullorini/laranest/internal/fsutil"
 	"github.com/nbullorini/laranest/internal/php"
 	"github.com/nbullorini/laranest/internal/tools"
 	"github.com/nbullorini/laranest/internal/winenv"
@@ -445,7 +446,15 @@ func rewriteRC(rc, block string) error {
 	if block != "" {
 		content = strings.TrimRight(content, "\n") + "\n\n" + block
 	}
-	return os.WriteFile(rc, []byte(content), 0o644)
+	// Write through a symlinked rc (dotfiles repos) instead of replacing the link.
+	if target, err := filepath.EvalSymlinks(rc); err == nil {
+		rc = target
+	}
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(rc); err == nil {
+		mode = info.Mode().Perm()
+	}
+	return fsutil.WriteFileAtomic(rc, []byte(content), mode)
 }
 
 // withEnv sets key in env, replacing it: a duplicate PATH= would lose,

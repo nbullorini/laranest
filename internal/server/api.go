@@ -21,6 +21,8 @@ import (
 
 func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("POST /api/signin-code", s.handleSigninCode)
+	mux.HandleFunc("POST /api/signin", s.handleSignin)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("PATCH /api/system", s.handleUpdateSystem)
 	mux.HandleFunc("GET /api/discover", s.handleDiscover)
