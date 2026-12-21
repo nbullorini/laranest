@@ -36,6 +36,8 @@ async function check() {
     const n = info.installed.filter((v) => v.update).length
     if (info.error) message.error(info.error)
     else message.info(n ? `${n} update(s) available` : 'Everything is up to date')
+  } catch (e) {
+    message.error((e as Error).message)
   } finally {
     checking.value = false
   }

@@ -128,8 +128,12 @@ function saveProject() {
 }
 
 async function copyShare() {
-  await navigator.clipboard.writeText(props.app!.share_url!)
-  message.success('Link copied')
+  try {
+    await navigator.clipboard.writeText(props.app!.share_url!)
+    message.success('Link copied')
+  } catch (e) {
+    message.error((e as Error).message)
+  }
 }
 
 function fix(w: Warning) {

@@ -16,6 +16,7 @@ const path = ref('')
 const suggestions = ref<string[]>([])
 const discovered = ref<{ path: string; registered: boolean }[]>([])
 const discovering = ref(false)
+const discoverError = ref('')
 
 const detection = ref<Detection | null>(null)
 const inspectError = ref('')
@@ -38,8 +39,13 @@ const url = computed(() => {
 
 async function discover() {
   discovering.value = true
+  discoverError.value = ''
   try {
     discovered.value = await api.discover()
+  } catch (e) {
+    discovered.value = []
+    discoverError.value = (e as Error).message
+    message.error(`Could not scan for projects: ${discoverError.value}`)
   } finally {
     discovering.value = false
   }
@@ -55,7 +61,8 @@ watch(() => props.system?.scan_dirs?.join('\n'), () => show.value && discover())
 
 // The input is both a path and a search box: paths get directory
 // autocompletion, anything else fuzzy-filters the discovered projects.
-const isPath = computed(() => /^[~/]/.test(path.value))
+// Paths: ~/…, /…, \\server\…, and Windows drives (C:\code, c:/code).
+const isPath = computed(() => /^([~/\\]|[A-Za-z]:)/.test(path.value.trim()))
 watch(path, async (p) => {
   suggestions.value = isPath.value && !detection.value ? await api.fs(p).catch(() => []) : []
 })
@@ -76,9 +83,9 @@ const filtered = computed(() => {
   return fuse.value.search(q).map((r) => r.item)
 })
 
-// Enter: inspect the typed path, or the best search match.
+// Enter: inspect exactly the typed path, or the best search match.
 function submit() {
-  if (isPath.value || !filtered.value.length) inspect()
+  if (isPath.value || !filtered.value.length) inspect(path.value.trim())
   else {
     const first = filtered.value.find((d) => !d.registered)
     if (first) inspect(first.path)
@@ -158,6 +165,7 @@ async function add(start: boolean) {
             <a href="#" @click.prevent="emit('settings')">Change folders</a>
           </div>
           <NSpin v-if="discovering" size="small" />
+          <div v-else-if="discoverError" class="muted">Could not scan the folders ({{ discoverError }}). Type the path above.</div>
           <div v-else-if="!discovered.length" class="muted">No projects found. Type the path above or add search folders.</div>
           <div v-else-if="!filtered.length" class="muted">No project matches; Enter inspects the typed path.</div>
           <div v-else class="discovered">

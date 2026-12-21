@@ -16,21 +16,32 @@ const heights = ref<Record<number, number>>({})
 const busy = ref(false)
 let last = 0
 let timer = 0
+// One poll at a time, and only for the current app: reset() starts a new
+// generation, and answers from an older one are dropped.
+let generation = 0
+let polling = false
 
 async function poll() {
-  if (!props.app.dumps) return
+  if (!props.app.dumps || polling) return
+  const gen = generation
+  polling = true
   try {
     const res = await api.dumps(props.app.id, last)
+    if (gen !== generation) return
     header.value = res.header
     if (res.last < last) dumps.value = [] // the daemon restarted: ids start over
     if (res.dumps.length) dumps.value = [...res.dumps.reverse(), ...dumps.value].slice(0, 200)
     last = res.last
   } catch {
     // the daemon is restarting; try again on the next tick
+  } finally {
+    if (gen === generation) polling = false
   }
 }
 
 function reset() {
+  generation++
+  polling = false
   dumps.value = []
   heights.value = {}
   last = 0
@@ -51,13 +62,23 @@ async function toggle(on: boolean) {
 }
 
 async function clear() {
-  await api.clearDumps(props.app.id)
-  dumps.value = []
+  try {
+    await api.clearDumps(props.app.id)
+    generation++ // a poll on its way would bring them back
+    polling = false
+    dumps.value = []
+  } catch (e) {
+    message.error((e as Error).message)
+  }
 }
 
 async function copy(d: Dump) {
-  await navigator.clipboard.writeText(d.text)
-  message.success('Copied')
+  try {
+    await navigator.clipboard.writeText(d.text)
+    message.success('Copied')
+  } catch (e) {
+    message.error((e as Error).message)
+  }
 }
 
 function srcdoc(d: Dump) {

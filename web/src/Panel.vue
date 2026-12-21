@@ -50,17 +50,30 @@ const busy = ref<string | null>(null)
 
 const selected = computed(() => apps.value.find((a) => a.id === selectedId.value) ?? null)
 
+// Each refresh gets a number: one that answers after a newer one was asked
+// (a poll started before a Start/Stop) would paint the old state.
+let generation = 0
+let inFlight = 0
 async function refresh() {
+  const gen = ++generation
+  inFlight++
   try {
     const [s, a] = await Promise.all([api.system(), api.apps()])
+    if (gen !== generation) return
     system.value = s
     apps.value = a
     offline.value = false
   } catch {
-    offline.value = true
+    if (gen === generation) offline.value = true
   } finally {
+    inFlight--
     loaded.value = true
   }
+}
+
+// The poll skips a tick while a refresh is still on its way.
+function poll() {
+  if (!inFlight) refresh()
 }
 
 async function toggle(app: AppView) {
@@ -130,7 +143,7 @@ onMounted(() => {
   api.wsl().then((st) => (wsl.value = st)).catch(() => {})
   api.trust().then((st) => (trust.value = st)).catch(() => {})
   api.checkUpdate().then((st) => (update.value = st)).catch(() => {})
-  timer = window.setInterval(refresh, 3000)
+  timer = window.setInterval(poll, 3000)
 })
 onBeforeUnmount(() => clearInterval(timer))
 </script>

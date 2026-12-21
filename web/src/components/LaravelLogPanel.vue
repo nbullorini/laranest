@@ -30,17 +30,22 @@ function size(n: number) {
   return n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(0)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`
 }
 
+// Only the latest request counts: an older answer may be for another app
+// (and its file name would stick to this one) or for other filters.
+let generation = 0
 async function load(quiet = false) {
+  const gen = ++generation
   if (!quiet) loading.value = true
   try {
     const res = await api.laravelLog(props.appId, { file: file.value, level: level.value, q: search.value.trim() })
+    if (gen !== generation) return
     if (!quiet || JSON.stringify(res.entries[0]) !== JSON.stringify(log.value?.entries[0])) open.value = new Set()
     log.value = res
     file.value = res.file
   } catch (e) {
-    if (!quiet) message.error((e as Error).message)
+    if (!quiet && gen === generation) message.error((e as Error).message)
   } finally {
-    loading.value = false
+    if (gen === generation) loading.value = false
   }
 }
 
@@ -76,6 +81,7 @@ watch(search, () => {
 watch([file, level], () => load())
 watch(() => props.appId, () => {
   file.value = ''
+  log.value = null
   load()
 }, { immediate: true })
 
