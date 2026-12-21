@@ -119,6 +119,7 @@ func Inspect(path string, phpCmd []string) (*Detection, error) {
 }
 
 func recommend(d *Detection, env map[string]string) Processes {
+	env = frameworkDefaults(d, env)
 	queue := env["QUEUE_CONNECTION"]
 	broadcast := firstNonEmpty(env["BROADCAST_CONNECTION"], env["BROADCAST_DRIVER"])
 	var p Processes
@@ -258,11 +259,33 @@ var laravelMaxPHP = map[int]string{5: "7.4", 6: "8.0", 7: "8.0", 8: "8.1", 9: "8
 // MaxPHPForLaravel maps "8.83.1" or "^10.0" to the newest PHP that Laravel
 // supports ("" when unknown or unbounded).
 func MaxPHPForLaravel(version string) string {
-	major, err := strconv.Atoi(strings.SplitN(strings.TrimLeft(version, "^~vV>=< "), ".", 2)[0])
-	if err != nil {
-		return ""
+	return laravelMaxPHP[laravelMajor(version)]
+}
+
+// laravelMajor returns the major version of a Laravel version or constraint
+// (0 if unknown).
+func laravelMajor(version string) int {
+	major, _ := strconv.Atoi(strings.SplitN(strings.TrimLeft(version, "^~vV>=< "), ".", 2)[0])
+	return major
+}
+
+// frameworkDefaults returns env with the values Laravel 11+ uses when .env
+// leaves a key out (its config falls back to the database queue and SQLite).
+// A key that is present, even empty, is kept; older versions are unchanged.
+func frameworkDefaults(d *Detection, env map[string]string) map[string]string {
+	if laravelMajor(d.LaravelVersion) < 11 {
+		return env
 	}
-	return laravelMaxPHP[major]
+	out := make(map[string]string, len(env)+2)
+	for k, v := range env {
+		out[k] = v
+	}
+	for k, v := range map[string]string{"QUEUE_CONNECTION": "database", "DB_CONNECTION": "sqlite"} {
+		if _, ok := out[k]; !ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // lockPHPConstraints collects the "php" requirement of every locked package:

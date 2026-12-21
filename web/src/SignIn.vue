@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { NButton, NInput } from 'naive-ui'
-import { api, ApiError, setToken } from './api'
+import { api, ApiError, setToken, signinError } from './api'
 
 // Shown when the panel has no valid token, e.g. opened from a bookmark in a
 // new browser. `laranest open` signs it in; pasting the token works too.
@@ -32,6 +32,7 @@ async function signIn() {
   <main class="signin stack">
     <div class="brand"><img src="/logo.png" alt="Laranest" class="logo" /> <span class="brand-name">Laranest</span></div>
     <h2>Open the panel from a terminal</h2>
+    <p v-if="signinError" class="error small">{{ signinError }}</p>
     <p class="muted">
       Only the user running this Laranest can use its panel. In a terminal of that user, run
       <code>laranest open</code>: it opens this page signed in.

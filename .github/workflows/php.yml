@@ -75,8 +75,7 @@ jobs:
           FORCE: ${{ inputs.force == true }}
           ONLY: ${{ inputs.only }}
         run: |
-          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p manifest.json -O current.json 2>/dev/null ||
-            echo '{"php":[]}' > current.json
+          php/current-manifest.sh
           ext_sha=$(sha256sum php/extensions.txt | cut -d' ' -f1)
           if [ "$(jq -r '.extensions_sha // ""' current.json)" != "$ext_sha" ]; then
             echo "extension list changed: rebuilding everything"
@@ -244,14 +243,21 @@ jobs:
           merge-multiple: true
 
       - name: Merge manifest
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
         run: |
           ls dist/*.json >/dev/null 2>&1 || { echo "nothing was built"; exit 1; }
-          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p manifest.json -O current.json 2>/dev/null ||
-            echo '{"php":[]}' > current.json
+          php/current-manifest.sh
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          # Record the new extension list only once every build succeeded: if some
+          # failed, the old hash makes the next run rebuild everything again.
+          ext=$(sha256sum php/extensions.txt | cut -d' ' -f1)
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "::warning::some builds failed: keeping the previous extensions_sha"
+            ext=$(jq -r '.extensions_sha // ""' current.json)
+          fi
           # New builds replace the published entry of the same minor + arch; the rest is kept.
-          jq -n --arg base "$base" --arg built "$(date -u +%FT%TZ)" \
-            --arg ext "$(sha256sum php/extensions.txt | cut -d' ' -f1)" \
+          jq -n --arg base "$base" --arg built "$(date -u +%FT%TZ)" --arg ext "$ext" \
             --slurpfile cur current.json --slurpfile new <(cat dist/*.json | jq -s .) '
             def minor: .version | split(".")[0:2] | join(".");
             ($new[0] | map({version, arch, sha256, url: ($base + "/" + .file)}

@@ -26,11 +26,14 @@ type Server struct {
 	quit chan struct{} // closed by POST /api/shutdown
 	once sync.Once
 
+	token  string       // the API token, which POST /api/signin hands out
+	signin *signinCodes // one-time codes for sign-in links
+
 	updater selfupdate.Updater
 }
 
 func New(cfg config.Config, token string, ui fs.FS, mgr *apps.Manager) *Server {
-	s := &Server{cfg: cfg, ui: ui, apps: mgr, quit: make(chan struct{})}
+	s := &Server{cfg: cfg, ui: ui, apps: mgr, quit: make(chan struct{}), token: token, signin: newSigninCodes()}
 
 	mux := http.NewServeMux()
 	s.routes(mux)

@@ -14,8 +14,9 @@ import (
 // runs commands on the host, so it must only answer to its own hostnames
 // (anti DNS-rebinding) and only accept same-origin mutations (anti CSRF).
 // The API also needs the owner's token: loopback is reachable by every user
-// of the machine, and the panel runs commands as its owner. The UI's files
-// and /api/health (version only) stay open, so the page can ask for the token.
+// of the machine, and the panel runs commands as its owner. The UI's files,
+// /api/health (version only) and /api/signin (trades a one-time code for the
+// token) stay open, so the page can sign in.
 func guard(cfg config.Config, token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !allowedHost(cfg, r.Host) {
@@ -26,7 +27,7 @@ func guard(cfg config.Config, token string, next http.Handler) http.Handler {
 			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" && !validToken(r, token) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && !openAPI(r.URL.Path) && !validToken(r, token) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing or wrong Laranest token: open the panel with `laranest open`"})
 			return
 		}
@@ -34,14 +35,26 @@ func guard(cfg config.Config, token string, next http.Handler) http.Handler {
 	})
 }
 
-// validToken accepts "Authorization: Bearer <token>", or a token query
-// parameter for what can't send headers (the browser's EventSource).
+func openAPI(path string) bool {
+	return path == "/api/health" || path == "/api/signin"
+}
+
+// validToken accepts "Authorization: Bearer <token>", or, only on log
+// streams (the browser's EventSource can't send headers), a token query
+// parameter: URLs end up in logs and history, so nothing else takes one.
 func validToken(r *http.Request, token string) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
+	if !ok && isLogStream(r) {
 		got = r.URL.Query().Get("token")
 	}
-	return token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+	return token != "" && got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+}
+
+// isLogStream matches GET /api/apps/{id}/logs/{process}.
+func isLogStream(r *http.Request) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	return r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "" && parts[1] == "api" &&
+		parts[2] == "apps" && parts[3] != "" && parts[4] == "logs" && parts[5] != ""
 }
 
 func allowedHost(cfg config.Config, hostport string) bool {

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+
+	"github.com/nbullorini/laranest/internal/fsutil"
 )
 
 var lineRe = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$`)
@@ -58,12 +60,21 @@ func Set(path string, values map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), info.Mode().Perm())
+	return fsutil.WriteFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), info.Mode().Perm())
 }
 
+// quote writes v so that both godotenv and Laravel's phpdotenv read it back
+// unchanged. Single quotes are literal in both (no $VAR expansion, no
+// backslash escapes); a value with a ' falls back to double quotes with
+// everything those parsers treat specially escaped (godotenv still misreads
+// such a value if it ends in " or \, a limitation of its parser).
 func quote(v string) string {
-	if v == "" || strings.ContainsAny(v, " #\"'$") {
-		return `"` + strings.ReplaceAll(v, `"`, `\"`) + `"`
+	if v != "" && !strings.ContainsAny(v, " #\"'$\\\n\r") {
+		return v
 	}
-	return v
+	if !strings.ContainsAny(v, "'\n\r") {
+		return "'" + v + "'"
+	}
+	r := strings.NewReplacer(`\`, `\\`, `$`, `\$`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
+	return `"` + r.Replace(v) + `"`
 }

@@ -61,7 +61,8 @@ and Composer's `~8.0` meaning `>=8.0 <9.0`).
 When an app is added (and on "Re-detect"): Laravel version, PHP requirement,
 packages (Horizon, Reverb, Octane, Pulse, Livewire, Inertia), queue driver,
 scheduled tasks (`schedule:list`) and Vite. That gives the recommended
-processes.
+processes. On Laravel 11+, a `.env` that leaves out `QUEUE_CONNECTION` or
+`DB_CONNECTION` gets the framework's defaults (the `database` queue, SQLite).
 
 On every view, fast checks run: `.env`/`APP_KEY`/`APP_URL`, permissions,
 missing extensions (`ext-*` of `composer.json` and `composer.lock`), Vite CORS
@@ -155,7 +156,7 @@ processes (only the ones listed; the rest keep Laranest's recommendation),
 command overrides, custom processes and the web mode. Unknown fields are
 errors, so a typo is reported instead of ignored. The app stores the SHA-256
 of the file it last applied: on add, start and re-detect a different file is
-applied again (validated first; a broken one is a warning and leaves the
+applied again (a running app restarts with it; validated first; a broken one is a warning and leaves the
 settings alone). Saving from the panel writes the app's current settings and
 records their hash. On Windows, saving keeps a `horizon: true` from the file,
 as Windows runs `queue:work` instead.
@@ -247,11 +248,20 @@ Loopback is shared by every user of the machine, so the API (everything under
 `<config dir>/token`, readable only by that user (`0600`; on Windows,
 `%LOCALAPPDATA%`'s per-user ACL). The CLI, the MCP server and the dump server
 (through its environment, not its arguments, which `ps` shows) send it as
-`Authorization: Bearer`. The browser gets it once in the link the installer
-prints and `laranest open` opens (`/?token=…`); the UI moves it to
-`localStorage`, which is per port, unlike cookies, which every server on
-`localhost` would receive. The UI's own files are public: without a token it
-asks for one. Log streams (`EventSource`, no headers) pass it as `?token=`.
+`Authorization: Bearer`. Links never carry the token, as a browser's
+arguments are visible to every user (`ps`, `/proc`): `laranest open` asks the
+daemon (`POST /api/signin-code`, with the token) for a one-time code, valid
+for 60 seconds and kept only in the daemon's memory, and opens `/?code=…`.
+The UI removes it from the address bar and trades it for the token
+(`POST /api/signin`, the only API route besides `/api/health` that needs no
+token; the code is compared in constant time and works once). The installer
+prints such a link too, or, if the daemon isn't answering yet, one with the
+token (`/?token=…`, in the user's own terminal), which the UI still accepts.
+The UI keeps the token in `localStorage`, which is per port, unlike cookies,
+which every server on `localhost` would receive. The UI's own files are
+public: without a token it asks for one. The API takes the token as a query
+parameter (`?token=`) only on log streams (`GET /api/apps/{id}/logs/{process}`),
+as `EventSource` can't send headers; everything else needs the header.
 
 ## Releases
 

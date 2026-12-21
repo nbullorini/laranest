@@ -123,12 +123,16 @@ func installCmd() *cobra.Command {
 			if err := service.Install(bin, os.Getenv("PATH")); err != nil {
 				return err
 			}
-			panel, err := config.PanelURL(cfg)
+			panel, err := installLink(cfg)
 			if err != nil {
 				return err
 			}
 			fmt.Printf("Laranest is running → %s\n", panel)
-			fmt.Println("(that link signs this browser in to the panel; `laranest open` opens it again)")
+			if strings.Contains(panel, "?code=") {
+				fmt.Println("(open it within a minute: it signs that browser in to the panel once; `laranest open` opens it again)")
+			} else {
+				fmt.Println("(that link signs this browser in to the panel; `laranest open` opens it again)")
+			}
 			if runtime.GOOS == "windows" {
 				fmt.Println("It starts automatically when you sign in to Windows. Open a new terminal to use the `laranest` command.")
 			}
@@ -295,7 +299,7 @@ func openCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			panel, err := config.PanelURL(cfg)
+			panel, err := panelLink(cfg)
 			if err != nil {
 				return err
 			}
@@ -307,6 +311,54 @@ func openCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// panelLink is a link that signs a browser in to the panel. It carries a
+// one-time code from the daemon, not the token: the browser's arguments,
+// where the link ends up, are visible to every user of the machine.
+func panelLink(cfg config.Config) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, "http://"+cfg.PanelAddr+"/api/signin-code", nil)
+	if err != nil {
+		return "", err
+	}
+	if err := config.Authorize(req); err != nil {
+		return "", err
+	}
+	client := http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Laranest is not answering at %s (is it running? see `laranest status`): %w", cfg.PanelAddr, err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body.Code == "" {
+		if body.Error == "" {
+			body.Error = resp.Status
+		}
+		return "", fmt.Errorf("getting a sign-in code from Laranest: %s", body.Error)
+	}
+	return config.PanelURL(cfg) + "/?code=" + body.Code, nil
+}
+
+// installLink is the link `laranest install` prints: with a sign-in code once
+// the daemon it just started answers, else with the token (printed in the
+// user's own terminal, not passed to another process).
+func installLink(cfg config.Config) (string, error) {
+	for range 20 {
+		if link, err := panelLink(cfg); err == nil {
+			return link, nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t, err := config.Token()
+	if err != nil {
+		return "", err
+	}
+	return config.PanelURL(cfg) + "/?token=" + t, nil
 }
 
 // openBrowser opens url in the user's browser (Windows' one from WSL).

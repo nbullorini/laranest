@@ -80,12 +80,8 @@ func Authorize(req *http.Request) error {
 	return nil
 }
 
-// PanelURL is the panel's address with the token, for opening it in a
-// browser (the page keeps the token and removes it from the address bar).
-func PanelURL(cfg Config) (string, error) {
-	t, err := Token()
-	if err != nil {
-		return "", err
-	}
-	return "http://" + strings.Replace(cfg.PanelAddr, "127.0.0.1", "localhost", 1) + "/?token=" + t, nil
+// PanelURL is the panel's address for a browser (no credentials: links add
+// a one-time sign-in code, see the CLI's panelLink).
+func PanelURL(cfg Config) string {
+	return "http://" + strings.Replace(cfg.PanelAddr, "127.0.0.1", "localhost", 1)
 }
