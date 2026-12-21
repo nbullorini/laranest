@@ -20,7 +20,7 @@ After=network.target
 
 [Service]
 Type=simple
-Environment="PATH=%s"
+Environment=%s
 ExecStart=%s serve
 Restart=on-failure
 RestartSec=2
@@ -29,6 +29,14 @@ TimeoutStopSec=20
 [Install]
 WantedBy=default.target
 `
+
+// unitQuote quotes s as one word of a unit file line: double quotes with
+// backslashes and quotes escaped, and % doubled (systemd's specifier prefix).
+// ExecStart= also expands $VAR, so callers escape $ as $$ there.
+func unitQuote(s string) string {
+	s = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(s)
+	return `"` + s + `"`
+}
 
 func unitPath() (string, error) {
 	base, err := os.UserConfigDir()
@@ -56,7 +64,7 @@ func Install(binary, envPath string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf(unitTemplate, envPath, binary)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(unitTemplate, unitQuote("PATH="+envPath), unitQuote(strings.ReplaceAll(binary, "$", "$$")))), 0o644); err != nil {
 		return err
 	}
 	if err := systemctl("daemon-reload"); err != nil {
